@@ -1,0 +1,53 @@
+
+{% extends 'studio/base.html' %}
+
+{# Шаблон реєстрації нового клієнта фотостудії. #}
+
+{% block title %}Реєстрація — MOMENT Studio{% endblock %}
+
+{% block content %}
+    <section class="panel registration">
+        <h2>Реєстрація</h2>
+
+        <p class="registration-description">
+            Створіть обліковий запис клієнта фотостудії.
+        </p>
+
+        <form method="post" action="{% url 'register' %}">
+            {% csrf_token %}
+
+            {{ form.non_field_errors }}
+
+            {% for field in form %}
+                <div class="form-group">
+                    <label for="{{ field.id_for_label }}">
+                        {{ field.label }}
+                    </label>
+
+                    {{ field }}
+
+                    {% if field.help_text %}
+                        <div class="field-help">
+                            {{ field.help_text }}
+                        </div>
+                    {% endif %}
+
+                    {% for error in field.errors %}
+                        <p class="field-error">
+                            {{ error }}
+                        </p>
+                    {% endfor %}
+                </div>
+            {% endfor %}
+
+            <div class="registration-actions">
+                <button type="submit">Зареєструватися</button>
+            </div>
+        </form>
+
+        <p class="registration-footer">
+            Вже маєте обліковий запис?
+            <a href="{% url 'login' %}">Увійти</a>
+        </p>
+    </section>
+{% endblock %}

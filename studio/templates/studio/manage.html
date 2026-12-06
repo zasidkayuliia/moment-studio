@@ -1,0 +1,80 @@
+
+{% extends 'studio/base.html' %}
+
+{# Універсальний шаблон створення та редагування ресурсів фотостудії. #}
+
+{% block title %}Керування даними — MOMENT Studio{% endblock %}
+
+{% block content %}
+    <h1>
+        {% if kind == 'slot' %}
+            Керування розкладом
+        {% elif kind == 'service' %}
+            Керування послугами
+        {% elif kind == 'hall' %}
+            Керування знімальними залами
+        {% elif kind == 'promo' %}
+            Керування промокодами
+        {% elif kind == 'loyalty' %}
+            Керування знижками лояльності
+        {% else %}
+            Керування даними
+        {% endif %}
+    </h1>
+
+    <div class="toolbar">
+        <a href="{% url 'home' %}">Повернутися до кабінету</a>
+    </div>
+
+    <section class="panel">
+        <h2>
+            {% if form.instance.pk %}
+                Редагування запису
+            {% else %}
+                Створення нового запису
+            {% endif %}
+        </h2>
+
+        <form method="post">
+            {% csrf_token %}
+
+            {{ form.as_p }}
+
+            <button type="submit">Зберегти</button>
+
+            {% if form.instance.pk %}
+                <a href="{% url 'manage' kind %}">
+                    Скасувати редагування
+                </a>
+            {% endif %}
+        </form>
+    </section>
+
+    <section class="panel">
+        <h2>Наявні записи</h2>
+
+        {% for record in objects %}
+            <p>
+                {{ record }}
+
+                {% if kind == 'slot' %}
+                    <span class="tag">
+                        {% if record.is_free %}
+                            Вільний
+                        {% else %}
+                            Зайнятий
+                        {% endif %}
+                    </span>
+                {% endif %}
+
+                {% if kind != 'slot' or record.is_free %}
+                    <a href="{% url 'edit' kind record.pk %}">
+                        Редагувати
+                    </a>
+                {% endif %}
+            </p>
+        {% empty %}
+            <p>Записів ще немає.</p>
+        {% endfor %}
+    </section>
+{% endblock %}

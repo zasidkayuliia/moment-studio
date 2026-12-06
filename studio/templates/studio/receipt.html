@@ -1,0 +1,42 @@
+
+{% extends 'studio/base.html' %}
+
+{# Шаблон електронного підтвердження оплати бронювання. #}
+
+{% block title %}Електронний чек — MOMENT Studio{% endblock %}
+
+{% block content %}
+    <section class="panel">
+        <h1>Підтвердження оплати</h1>
+
+        <p>
+            <strong>Номер чека:</strong> {{ receipt.number }}
+        </p>
+
+        <p>
+            <strong>Дата й час оформлення:</strong>
+            {{ receipt.issued_at|date:'d.m.Y H:i' }}
+        </p>
+
+        <p>
+            <strong>Номер бронювання:</strong>
+            {{ receipt.payment.booking_id }}
+        </p>
+
+        <p>
+            <strong>Спосіб оплати:</strong>
+            {{ receipt.payment.get_method_display }}
+        </p>
+
+        <h2>Сплачено: {{ receipt.total|floatformat:2 }} грн</h2>
+
+        <p>
+            Навчальний нефіскальний документ.
+            Не є розрахунковим документом РРО.
+        </p>
+
+        <div class="toolbar">
+            <a href="{% url 'home' %}">Повернутися до кабінету</a>
+        </div>
+    </section>
+{% endblock %}

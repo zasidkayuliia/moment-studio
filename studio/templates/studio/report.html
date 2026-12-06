@@ -1,0 +1,53 @@
+
+{% extends 'studio/base.html' %}
+
+{# Шаблон звіту про завершені фотосесії за вибраний період. #}
+
+{% block title %}Звітність — MOMENT Studio{% endblock %}
+
+{% block content %}
+    <h1>Звіт про проведені фотосесії</h1>
+
+    <div class="toolbar">
+        <a href="{% url 'home' %}">Повернутися до кабінету</a>
+    </div>
+
+    <section class="panel">
+        <h2>Звітний період</h2>
+
+        <form method="get" action="{% url 'report' %}">
+            {{ form.as_p }}
+
+            <button type="submit">Сформувати звіт</button>
+        </form>
+    </section>
+
+    {# Узагальнені показники за звітний період. #}
+
+    <div class="cards">
+        <section class="panel">
+            <h2>{{ sessions.count }}</h2>
+            <p>Кількість завершених фотосесій</p>
+        </section>
+
+        <section class="panel">
+            <h2>{{ total|floatformat:2 }} грн</h2>
+            <p>Вартість завершених замовлень</p>
+        </section>
+    </div>
+
+    <section class="panel">
+        <h2>Перелік завершених фотосесій</h2>
+
+        {% for session in sessions %}
+            <p>
+                <strong>Фотосесія №{{ session.pk }}</strong> ·
+                {{ session.session_date|date:'d.m.Y H:i' }} ·
+                {{ session.booking.client.username }} ·
+                {{ session.booking.total_cost|floatformat:2 }} грн
+            </p>
+        {% empty %}
+            <p>За вибраний період завершених фотосесій немає.</p>
+        {% endfor %}
+    </section>
+{% endblock %}

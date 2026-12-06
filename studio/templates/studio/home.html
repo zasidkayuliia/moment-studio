@@ -1,0 +1,465 @@
+
+{% extends 'studio/base.html' %}
+
+{# Особистий кабінет користувача з розмежуванням функцій за ролями. #}
+
+{% block title %}Особистий кабінет — MOMENT Studio{% endblock %}
+
+{% block content %}
+    <section class="hero">
+        <p class="eyebrow">ВАШ РОБОЧИЙ ПРОСТІР</p>
+
+        <h1>Вітаємо, {{ user.first_name|default:user.username }}.</h1>
+
+        <p>{{ user.get_role_display }} · керуйте своїми фотосесіями</p>
+    </section>
+
+    {# Управління ресурсами та звітністю. #}
+
+    {% if staff %}
+        <section class="toolbar" aria-label="Управління фотостудією">
+            <a href="{% url 'manage' 'slot' %}">Розклад</a>
+
+            {% if user.role == 'MANAGER' %}
+                <a href="{% url 'manage' 'service' %}">Послуги та ціни</a>
+                <a href="{% url 'manage' 'hall' %}">Зали</a>
+                <a href="{% url 'manage' 'promo' %}">Промокоди</a>
+                <a href="{% url 'manage' 'loyalty' %}">Лояльність</a>
+                <a href="{% url 'report' %}">Звіти</a>
+            {% endif %}
+        </section>
+    {% endif %}
+
+    {% if can_book %}
+
+        {# Створення нового бронювання. #}
+
+        <section class="panel">
+            <h2>Нове бронювання</h2>
+
+            <form method="post" action="{% url 'action' 'book' %}">
+                {% csrf_token %}
+
+                {% if staff %}
+                    <label>
+                        Клієнт
+
+                        <select name="client" required>
+                            <option value="">Оберіть клієнта</option>
+
+                            {% for customer in clients %}
+                                <option value="{{ customer.pk }}">
+                                    {{ customer.username }}
+                                </option>
+                            {% endfor %}
+                        </select>
+                    </label>
+                {% endif %}
+
+                <label>
+                    Зал і час
+
+                    <select name="slot" required>
+                        <option value="">Оберіть слот</option>
+
+                        {% for slot in slots %}
+                            <option value="{{ slot.pk }}">
+                                {{ slot }} — {{ slot.end_time|date:'H:i' }}
+                            </option>
+                        {% endfor %}
+                    </select>
+                </label>
+
+                <h3>Послуги</h3>
+
+                <div class="cards">
+                    {% for service in services %}
+                        <label class="service">
+                            <input
+                                type="checkbox"
+                                name="services"
+                                value="{{ service.pk }}"
+                            >
+
+                            <strong>{{ service.name }}</strong>
+                            <span>{{ service.description }}</span>
+
+                            <span>
+                                {{ service.duration_minutes }} хв ·
+                                {{ service.base_price }} грн
+                            </span>
+                        </label>
+                    {% empty %}
+                        <p>Наразі немає доступних послуг.</p>
+                    {% endfor %}
+                </div>
+
+                <label>
+                    Промокод
+
+                    <input
+                        type="text"
+                        name="code"
+                        placeholder="Необов’язково"
+                    >
+                </label>
+
+                <button type="submit">Забронювати</button>
+            </form>
+        </section>
+
+        {# Перегляд, оплата, скасування та перенесення бронювань. #}
+
+        <h2>Бронювання</h2>
+
+        {% for booking in bookings %}
+            <article class="panel">
+                <div class="spread">
+                    <h3>№{{ booking.pk }} · {{ booking.slot.hall }}</h3>
+
+                    <span class="tag">
+                        {{ booking.get_status_display }}
+                    </span>
+                </div>
+
+                <p>
+                    {{ booking.slot.start_time|date:'d.m.Y H:i' }} ·
+                    {{ booking.client.username }} ·
+                    <strong>{{ booking.total_cost }} грн</strong> ·
+                    знижка {{ booking.discount_percent }}%
+                </p>
+
+                <p>
+                    {% for item in booking.items.all %}
+                        {{ item.service.name }}{% if not forloop.last %}, {% endif %}
+                    {% endfor %}
+                </p>
+
+                {% if booking.status == 'CREATED' %}
+                    <form
+                        class="inline"
+                        method="post"
+                        action="{% url 'action' 'pay' %}"
+                    >
+                        {% csrf_token %}
+
+                        <input
+                            type="hidden"
+                            name="booking"
+                            value="{{ booking.pk }}"
+                        >
+
+                        {% if staff %}
+                            <select
+                                name="method"
+                                aria-label="Спосіб оплати"
+                            >
+                                <option value="CASH">Готівка</option>
+                                <option value="CARD">Термінал</option>
+                            </select>
+                        {% else %}
+                            <select
+                                name="approved"
+                                aria-label="Результат демонстраційної оплати"
+                            >
+                                <option value="yes">Тест: успіх</option>
+                                <option value="no">Тест: відмова</option>
+                            </select>
+                        {% endif %}
+
+                        <button type="submit">
+                            Оплатити {{ booking.total_cost }} грн
+                        </button>
+                    </form>
+
+                    <form
+                        class="inline"
+                        method="post"
+                        action="{% url 'action' 'cancel' %}"
+                    >
+                        {% csrf_token %}
+
+                        <input
+                            type="hidden"
+                            name="booking"
+                            value="{{ booking.pk }}"
+                        >
+
+                        <button type="submit" class="secondary">
+                            Скасувати
+                        </button>
+                    </form>
+                {% endif %}
+
+                {% if booking.status == 'CREATED' or booking.status == 'CONFIRMED' %}
+                    <form
+                        class="inline"
+                        method="post"
+                        action="{% url 'action' 'reschedule' %}"
+                    >
+                        {% csrf_token %}
+
+                        <input
+                            type="hidden"
+                            name="booking"
+                            value="{{ booking.pk }}"
+                        >
+
+                        <select
+                            name="slot"
+                            aria-label="Новий часовий слот"
+                            required
+                        >
+                            <option value="">Оберіть новий слот</option>
+
+                            {% for slot in slots %}
+                                {% if slot.hall_id == booking.slot.hall_id %}
+                                    <option value="{{ slot.pk }}">
+                                        {{ slot }} —
+                                        {{ slot.end_time|date:'H:i' }}
+                                    </option>
+                                {% endif %}
+                            {% endfor %}
+                        </select>
+
+                        <button type="submit" class="secondary">
+                            Перенести
+                        </button>
+                    </form>
+                {% endif %}
+
+                {% for payment in booking.payments.all %}
+                    <p>
+                        Платіж: {{ payment.get_status_display }}
+
+                        {% if payment.receipt %}
+                            <a href="{% url 'receipt' payment.receipt.pk %}">
+                                Електронний чек
+                            </a>
+                        {% endif %}
+                    </p>
+                {% endfor %}
+            </article>
+        {% empty %}
+            <p>Бронювань ще немає.</p>
+        {% endfor %}
+    {% endif %}
+
+    {# Управління фотосесіями та призначення персоналу. #}
+
+    <h2>
+        {% if user.role == 'CLIENT' %}
+            Мої галереї
+        {% else %}
+            Фотосесії
+        {% endif %}
+    </h2>
+
+    {% for session in sessions %}
+        <article class="panel">
+            <div class="spread">
+                <h3>Фотосесія №{{ session.pk }}</h3>
+
+                <span class="tag">
+                    {{ session.get_status_display }}
+                </span>
+            </div>
+
+            <p>
+                {{ session.session_date|date:'d.m.Y H:i' }} ·
+                {{ session.booking.client.username }}
+            </p>
+
+            {% if staff and session.status == 'SCHEDULED' %}
+                <form method="post" action="{% url 'action' 'assign' %}">
+                    {% csrf_token %}
+
+                    <input
+                        type="hidden"
+                        name="session"
+                        value="{{ session.pk }}"
+                    >
+
+                    <label>
+                        Фотограф
+
+                        <select name="photographer" required>
+                            <option value="">Оберіть фотографа</option>
+
+                            {% for photographer in photographers %}
+                                <option
+                                    value="{{ photographer.pk }}"
+                                    {% if photographer.pk == session.photographer_id %}
+                                        selected
+                                    {% endif %}
+                                >
+                                    {{ photographer.username }}
+                                </option>
+                            {% endfor %}
+                        </select>
+                    </label>
+
+                    <label>
+                        Ретушер
+
+                        <select name="retoucher" required>
+                            <option value="">Оберіть ретушера</option>
+
+                            {% for retoucher in retouchers %}
+                                <option
+                                    value="{{ retoucher.pk }}"
+                                    {% if retoucher.pk == session.retoucher_id %}
+                                        selected
+                                    {% endif %}
+                                >
+                                    {{ retoucher.username }}
+                                </option>
+                            {% endfor %}
+                        </select>
+                    </label>
+
+                    <button type="submit">Призначити команду</button>
+                </form>
+            {% endif %}
+
+            {% if user.role == 'PHOTOGRAPHER' and session.status == 'SCHEDULED' %}
+                <form method="post" action="{% url 'action' 'complete' %}">
+                    {% csrf_token %}
+
+                    <input
+                        type="hidden"
+                        name="session"
+                        value="{{ session.pk }}"
+                    >
+
+                    <button type="submit">
+                        Позначити завершеною
+                    </button>
+                </form>
+            {% endif %}
+
+            {# Перегляд і завантаження фотоматеріалів. #}
+
+            {% if user.role != 'CLIENT' %}
+                {% for raw_material in session.raw_materials.all %}
+                    <p>
+                        <a href="{% url 'media' 'raw' raw_material.pk %}">
+                            Вихідний матеріал №{{ raw_material.pk }}
+                        </a>
+                    </p>
+                {% endfor %}
+            {% endif %}
+
+            {% if session.status == 'COMPLETED' %}
+                {% if user.role == 'PHOTOGRAPHER' %}
+                    <form
+                        method="post"
+                        enctype="multipart/form-data"
+                        action="{% url 'action' 'upload' %}"
+                    >
+                        {% csrf_token %}
+
+                        <input
+                            type="hidden"
+                            name="session"
+                            value="{{ session.pk }}"
+                        >
+
+                        <label>
+                            Вихідний фотоматеріал
+
+                            <input
+                                type="file"
+                                name="file"
+                                accept="image/jpeg,image/png,image/webp"
+                                required
+                            >
+                        </label>
+
+                        <button type="submit">
+                            Завантажити вихідний матеріал
+                        </button>
+                    </form>
+
+                {% elif user.role == 'RETOUCHER' %}
+                    {% if not session.gallery.is_published %}
+                        {% if session.raw_materials.all %}
+                            <form
+                                method="post"
+                                enctype="multipart/form-data"
+                                action="{% url 'action' 'upload' %}"
+                            >
+                                {% csrf_token %}
+
+                                <input
+                                    type="hidden"
+                                    name="session"
+                                    value="{{ session.pk }}"
+                                >
+
+                                <label>
+                                    Опрацьована фотографія
+
+                                    <input
+                                        type="file"
+                                        name="file"
+                                        accept="image/jpeg,image/png,image/webp"
+                                        required
+                                    >
+                                </label>
+
+                                <button type="submit">
+                                    Завантажити опрацьоване фото
+                                </button>
+                            </form>
+                        {% else %}
+                            <p>Очікується завантаження вихідних матеріалів.</p>
+                        {% endif %}
+                    {% endif %}
+                {% endif %}
+            {% endif %}
+
+            {# Публікація та перегляд галереї. #}
+
+            {% if user.role == 'RETOUCHER' and session.gallery %}
+                {% if session.gallery.is_published %}
+                    <p>
+                        <span class="tag">Галерею опубліковано</span>
+                    </p>
+                {% elif session.gallery.photos.all %}
+                    <form method="post" action="{% url 'action' 'publish' %}">
+                        {% csrf_token %}
+
+                        <input
+                            type="hidden"
+                            name="session"
+                            value="{{ session.pk }}"
+                        >
+
+                        <button type="submit">
+                            Опублікувати галерею
+                        </button>
+                    </form>
+                {% endif %}
+            {% endif %}
+
+            {% if user.role != 'PHOTOGRAPHER' and session.gallery %}
+                {% if user.role != 'CLIENT' or session.gallery.is_published %}
+                    <div class="cards">
+                        {% for photo in session.gallery.photos.all %}
+                            <a href="{% url 'media' 'photo' photo.pk %}">
+                                <img
+                                    src="{% url 'media' 'photo' photo.pk %}"
+                                    loading="lazy"
+                                    alt="Фотографія №{{ photo.pk }}"
+                                >
+                            </a>
+                        {% endfor %}
+                    </div>
+                {% endif %}
+            {% endif %}
+        </article>
+    {% empty %}
+        <p>Немає доступних фотосесій або галерей.</p>
+    {% endfor %}
+{% endblock %}

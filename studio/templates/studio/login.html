@@ -1,0 +1,53 @@
+
+{% extends 'studio/base.html' %}
+
+{# Сторінка автентифікації користувачів інформаційної системи. #}
+
+{% block title %}Вхід — MOMENT Studio{% endblock %}
+
+{% block content %}
+    <section class="hero">
+        <p class="eyebrow">ПРОСТІР ДЛЯ ТВОРЧОСТІ</p>
+
+        <h1>Кожен кадр<br>починається тут.</h1>
+
+        <p>Бронювання, команда та фотографії в одному просторі.</p>
+    </section>
+
+    <section class="panel login">
+        <h2>Вхід до системи</h2>
+
+        <form method="post" action="{% url 'login' %}">
+            {% csrf_token %}
+
+            <label>
+                Логін
+
+                <input
+                    type="text"
+                    name="username"
+                    autocomplete="username"
+                    required
+                >
+            </label>
+
+            <label>
+                Пароль
+
+                <input
+                    type="password"
+                    name="password"
+                    autocomplete="current-password"
+                    required
+                >
+            </label>
+
+            <button type="submit">Увійти</button>
+        </form>
+
+        <p>
+            Ще не маєте облікового запису?
+            <a href="{% url 'register' %}">Зареєструватися</a>
+        </p>
+    </section>
+{% endblock %}

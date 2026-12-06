@@ -1,0 +1,67 @@
+
+{% load static %}
+{# Базовий шаблон вебінтерфейсу інформаційної системи фотостудії. #}
+
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <title>{% block title %}MOMENT Studio — фотостудія{% endblock %}</title>
+
+    <link rel="stylesheet" href="{% static 'studio/style.css' %}">
+</head>
+<body>
+    <header>
+        <a class="brand" href="{% url 'home' %}">
+            MOMENT<span> / STUDIO</span>
+        </a>
+
+        <nav aria-label="Основна навігація">
+            <a href="{% url 'help' %}">Довідка</a>
+
+            {% if user.is_authenticated %}
+                <a href="{% url 'home' %}">Кабінет</a>
+
+                <span>
+                    {{ user.username }} · {{ user.get_role_display }}
+                </span>
+
+                <form action="{% url 'logout' %}" method="post">
+                    {% csrf_token %}
+                    <button type="submit">Вийти</button>
+                </form>
+            {% endif %}
+        </nav>
+    </header>
+
+    <main>
+        {% for message in messages %}
+            <div
+                class="notice {{ message.tags }}"
+                role="{% if message.level >= 30 %}alert{% else %}status{% endif %}"
+            >
+                {{ message }}
+            </div>
+        {% endfor %}
+
+        {% block content %}{% endblock %}
+    </main>
+
+    <footer class="site-footer">
+        <div class="footer-container">
+            <div class="footer-bottom">
+                <p>
+                    &copy; {% now "Y" %} MOMENT Studio.
+                    Усі права захищено.
+                </p>
+
+                <a href="{% url 'help' %}" class="footer-link">
+                    Довідка користувача
+                </a>
+            </div>
+        </div>
+    </footer>
+</body>
+</html>
