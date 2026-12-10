@@ -42,6 +42,7 @@ class BookingInput(serializers.Serializer):
     services = serializers.ListField(
         child=serializers.IntegerField(),
         allow_empty=False,
+        max_length=1
     )
 
     code = serializers.CharField(

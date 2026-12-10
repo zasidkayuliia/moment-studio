@@ -183,7 +183,7 @@ textarea {
     font: inherit;
 }
 
-label > input:not([type="checkbox"]),
+label > input:not([type="checkbox"]):not([type="radio"]),
 label > select {
     display: block;
     width: 100%;

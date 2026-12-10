@@ -112,33 +112,17 @@ class BookingController:
         if not slot.is_free or slot.start_time <= timezone.now():
             raise ValidationError('Час недоступний.')
 
-        unique_service_ids = set(service_ids)
+        if len(service_ids) != 1:
+            raise ValidationError('Оберіть одну послугу.')
 
-        services = list(
-            Service.objects.filter(
-                pk__in=unique_service_ids,
-                active=True,
-            )
-        )
+        ids = list(set(service_ids))
+        services = list(Service.objects.filter(pk__in=ids, active=True))
 
-        if (
-            not unique_service_ids
-            or len(unique_service_ids) != len(services)
-        ):
-            raise ValidationError('Оберіть доступні послуги.')
+        if len(services) != 1:
+            raise ValidationError('Оберіть доступну послугу.')
 
-        total_duration = sum(
-            service.duration_minutes for service in services
-        ) * 60
-
-        slot_duration = (
-            slot.end_time - slot.start_time
-        ).total_seconds()
-
-        if total_duration > slot_duration:
-            raise ValidationError(
-                'Послуги не вміщуються у слот.'
-            )
+        if sum(s.duration_minutes for s in services)*60 > (slot.end_time-slot.start_time).total_seconds():
+            raise ValidationError('Послуга не вміщується у слот.')
 
         total_cost = sum(
             (service.base_price for service in services),
