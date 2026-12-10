@@ -7,7 +7,6 @@
 """
 
 from decimal import Decimal
-
 from django.contrib.auth.models import AbstractUser
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
@@ -120,7 +119,12 @@ class Service(models.Model):
 
 
 class ScheduleSlot(models.Model):
-    """Часовий інтервал використання конкретного знімального залу."""
+    """
+    Часовий інтервал використання конкретного знімального залу.
+
+    Представляє загальний інтервал доступності залу або окремий
+    часовий слот, сформований під час бронювання послуги.
+    """
 
     hall = models.ForeignKey(
         Hall,
@@ -128,15 +132,24 @@ class ScheduleSlot(models.Model):
     )
     start_time = models.DateTimeField()
     end_time = models.DateTimeField()
+
+    # Для зарезервованого слота визначає, чи зайнятий він.
+    # Після скасування бронювання слот позначається як вільний.
     is_free = models.BooleanField(default=True)
+
+    # True — загальний інтервал доступності залу.
+    # False — окремий слот, сформований під час бронювання.
+    is_availability = models.BooleanField(default=True)
 
     class Meta:
         ordering = ['start_time']
         constraints = [
-            # Заборона дублювання часу початку слотів одного залу.
+            # Інтервали доступності одного залу не можуть
+            # мати однаковий час початку.
             models.UniqueConstraint(
                 fields=['hall', 'start_time'],
-                name='unique_hall_start',
+                condition=models.Q(is_availability=True),
+                name='unique_hall_availability_start',
             ),
             # Час завершення має бути пізнішим за час початку.
             models.CheckConstraint(
@@ -176,6 +189,7 @@ class Discount(models.Model):
         discounted_amount = amount * (
             1 - self.percent / Decimal(100)
         )
+
         return discounted_amount.quantize(Decimal('.01'))
 
 
@@ -204,7 +218,12 @@ class LoyaltyDiscount(Discount):
 
 
 class Booking(models.Model):
-    """Бронювання клієнтом часового слота та вибраних послуг."""
+    """
+    Бронювання клієнтом часового слота для отримання послуги.
+
+    Зберігає інформацію про клієнта, зарезервований час,
+    поточний статус, загальну вартість і застосовану знижку.
+    """
 
     client = models.ForeignKey(
         User,
@@ -239,7 +258,7 @@ class Booking(models.Model):
 
     class Meta:
         constraints = [
-            # Заборона повторного бронювання зайнятого слота.
+            # Заборона повторного бронювання того самого слота.
             # Скасовані бронювання не обмежують його використання.
             models.UniqueConstraint(
                 fields=['slot'],
@@ -256,7 +275,12 @@ class Booking(models.Model):
 
 
 class BookingItem(models.Model):
-    """Окрема послуга в бронюванні з кількістю та зафіксованою ціною."""
+    """
+    Позиція бронювання з вибраною послугою та зафіксованою ціною.
+
+    У поточній версії системи створення бронювання з однією
+    послугою забезпечується на рівні бізнес-логіки.
+    """
 
     booking = models.ForeignKey(
         Booking,

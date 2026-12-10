@@ -26,14 +26,31 @@
         <a href="{% url 'home' %}">Повернутися до кабінету</a>
     </div>
 
+    {# Створення або редагування ресурсу фотостудії. #}
+
     <section class="panel">
         <h2>
-            {% if form.instance.pk %}
+            {% if kind == 'slot' %}
+                {% if form.instance.pk %}
+                    Редагування інтервалу доступності
+                {% else %}
+                    Створення інтервалу доступності
+                {% endif %}
+            {% elif form.instance.pk %}
                 Редагування запису
             {% else %}
                 Створення нового запису
             {% endif %}
         </h2>
+
+        {% if kind == 'slot' %}
+            <p>
+                Вкажіть знімальний зал, дату й час початку
+                та завершення його доступності. Часові слоти
+                для бронювання формуються автоматично відповідно
+                до тривалості вибраної послуги.
+            </p>
+        {% endif %}
 
         <form method="post">
             {% csrf_token %}
@@ -50,21 +67,34 @@
         </form>
     </section>
 
+    {# Перегляд наявних ресурсів та перехід до їх редагування. #}
+
     <section class="panel">
-        <h2>Наявні записи</h2>
+        <h2>
+            {% if kind == 'slot' %}
+                Інтервали доступності
+            {% else %}
+                Наявні записи
+            {% endif %}
+        </h2>
 
         {% for record in objects %}
             <p>
-                {{ record }}
-
                 {% if kind == 'slot' %}
+                    <strong>{{ record.hall }}</strong> ·
+
+                    {{ record.start_time|date:'d.m.Y H:i' }} —
+                    {{ record.end_time|date:'d.m.Y H:i' }}
+
                     <span class="tag">
                         {% if record.is_free %}
-                            Вільний
+                            Доступний
                         {% else %}
-                            Зайнятий
+                            Недоступний
                         {% endif %}
                     </span>
+                {% else %}
+                    {{ record }}
                 {% endif %}
 
                 {% if kind != 'slot' or record.is_free %}
@@ -74,7 +104,11 @@
                 {% endif %}
             </p>
         {% empty %}
-            <p>Записів ще немає.</p>
+            {% if kind == 'slot' %}
+                <p>Інтервалів доступності ще немає.</p>
+            {% else %}
+                <p>Записів ще немає.</p>
+            {% endif %}
         {% endfor %}
     </section>
 {% endblock %}

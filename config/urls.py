@@ -28,4 +28,5 @@ urlpatterns = [
     # REST API
     path("api/bookings/", api.bookings, name="api_bookings"),
     path("api/catalog/", api.catalog, name="api_catalog"),
+    path("api/slots/", views.available_slots, name="available_slots"),
 ]

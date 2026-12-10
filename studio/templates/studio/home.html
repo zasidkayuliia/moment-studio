@@ -37,7 +37,11 @@
         <section class="panel">
             <h2>Нове бронювання</h2>
 
-            <form method="post" action="{% url 'action' 'book' %}">
+            <form
+                id="booking-form"
+                method="post"
+                action="{% url 'action' 'book' %}"
+            >
                 {% csrf_token %}
 
                 {% if staff %}
@@ -56,20 +60,6 @@
                     </label>
                 {% endif %}
 
-                <label>
-                    Зал і час
-
-                    <select name="slot" required>
-                        <option value="">Оберіть слот</option>
-
-                        {% for slot in slots %}
-                            <option value="{{ slot.pk }}">
-                                {{ slot }} — {{ slot.end_time|date:'H:i' }}
-                            </option>
-                        {% endfor %}
-                    </select>
-                </label>
-
                 <h3>Оберіть послугу</h3>
 
                 <div class="cards">
@@ -78,7 +68,8 @@
                             <input
                                 type="radio"
                                 name="services"
-                                value="{{ service.pk }}" required
+                                value="{{ service.pk }}"
+                                required
                             >
 
                             <strong>{{ service.name }}</strong>
@@ -95,6 +86,23 @@
                 </div>
 
                 <label>
+                    Зал і час
+
+                    <select
+                        id="booking-slot"
+                        name="slot"
+                        required
+                        disabled
+                    >
+                        <option value="">
+                            Спочатку оберіть послугу
+                        </option>
+                    </select>
+                </label>
+
+                <input type="hidden" name="start_time">
+
+                <label>
                     Промокод
 
                     <input
@@ -104,7 +112,13 @@
                     >
                 </label>
 
-                <button type="submit">Забронювати</button>
+                <button
+                    id="booking-submit"
+                    type="submit"
+                    disabled
+                >
+                    Забронювати
+                </button>
             </form>
         </section>
 
@@ -191,9 +205,9 @@
                     </form>
                 {% endif %}
 
-                {% if booking.status == 'CREATED' or booking.status == 'CONFIRMED' %}
+                {% if booking.available_slots %}
                     <form
-                        class="inline"
+                        class="inline reschedule-form"
                         method="post"
                         action="{% url 'action' 'reschedule' %}"
                     >
@@ -205,20 +219,24 @@
                             value="{{ booking.pk }}"
                         >
 
+                        <input type="hidden" name="start_time">
+
                         <select
                             name="slot"
                             aria-label="Новий часовий слот"
                             required
                         >
-                            <option value="">Оберіть новий слот</option>
+                            <option value="">
+                                Оберіть новий слот
+                            </option>
 
-                            {% for slot in slots %}
-                                {% if slot.hall_id == booking.slot.hall_id %}
-                                    <option value="{{ slot.pk }}">
-                                        {{ slot }} —
-                                        {{ slot.end_time|date:'H:i' }}
-                                    </option>
-                                {% endif %}
+                            {% for slot in booking.available_slots %}
+                                <option
+                                    value="{{ slot.id }}"
+                                    data-start-time="{{ slot.start_time }}"
+                                >
+                                    {{ slot.label }}
+                                </option>
                             {% endfor %}
                         </select>
 
@@ -462,4 +480,140 @@
     {% empty %}
         <p>Немає доступних фотосесій або галерей.</p>
     {% endfor %}
+
+    {# Динамічне завантаження та вибір часових слотів. #}
+
+    {% if can_book %}
+        <script>
+            const bookingForm = document.getElementById('booking-form');
+            const slotSelect = document.getElementById('booking-slot');
+            const bookingSubmit = document.getElementById('booking-submit');
+
+            const startTimeInput = bookingForm.querySelector(
+                '[name="start_time"]'
+            );
+
+            const serviceInputs = bookingForm.querySelectorAll(
+                '[name="services"]'
+            );
+
+            const slotsUrl = "{% url 'available_slots' %}";
+
+            let requestController;
+
+            /**
+             * Завантажує доступні часові слоти відповідно
+             * до тривалості вибраної послуги.
+             *
+             * @param {string} serviceId Ідентифікатор послуги.
+             */
+            async function loadAvailableSlots(serviceId) {
+                // Скасування попереднього запиту під час зміни послуги.
+                if (requestController) {
+                    requestController.abort();
+                }
+
+                const controller = new AbortController();
+                requestController = controller;
+
+                slotSelect.disabled = true;
+                bookingSubmit.disabled = true;
+                startTimeInput.value = '';
+
+                slotSelect.replaceChildren(
+                    new Option('Завантаження...', '')
+                );
+
+                try {
+                    const response = await fetch(
+                        `${slotsUrl}?service=${encodeURIComponent(serviceId)}`,
+                        { signal: controller.signal }
+                    );
+
+                    if (!response.ok) {
+                        throw new Error('Не вдалося отримати слоти.');
+                    }
+
+                    const data = await response.json();
+
+                    if (controller.signal.aborted) {
+                        return;
+                    }
+
+                    if (!data.slots.length) {
+                        slotSelect.replaceChildren(
+                            new Option('Немає доступних слотів', '')
+                        );
+
+                        return;
+                    }
+
+                    slotSelect.replaceChildren(
+                        new Option('Оберіть слот', '')
+                    );
+
+                    // Ідентифікатор інтервалу та час початку
+                    // разом визначають конкретний часовий слот.
+                    for (const slot of data.slots) {
+                        const option = new Option(
+                            slot.label,
+                            slot.id
+                        );
+
+                        option.dataset.startTime = slot.start_time;
+
+                        slotSelect.add(option);
+                    }
+
+                    slotSelect.disabled = false;
+
+                } catch (error) {
+                    if (controller.signal.aborted) {
+                        return;
+                    }
+
+                    slotSelect.replaceChildren(
+                        new Option('Помилка завантаження слотів', '')
+                    );
+                }
+            }
+
+            // Оновлення списку слотів після вибору послуги.
+            serviceInputs.forEach((input) => {
+                input.addEventListener('change', () => {
+                    loadAvailableSlots(input.value);
+                });
+            });
+
+            // Збереження часу початку вибраного слота.
+            slotSelect.addEventListener('change', () => {
+                const selectedOption = slotSelect.selectedOptions[0];
+
+                startTimeInput.value =
+                    selectedOption?.dataset.startTime || '';
+
+                bookingSubmit.disabled = !startTimeInput.value;
+            });
+
+            // Відновлення списку, якщо браузер зберіг вибір послуги.
+            const selectedService = bookingForm.querySelector(
+                '[name="services"]:checked'
+            );
+
+            if (selectedService) {
+                loadAvailableSlots(selectedService.value);
+            }
+
+            // Передавання нового часу під час перенесення бронювання.
+            document.querySelectorAll('.reschedule-form').forEach((form) => {
+                const select = form.querySelector('[name="slot"]');
+                const startTime = form.querySelector('[name="start_time"]');
+
+                form.addEventListener('submit', () => {
+                    startTime.value =
+                        select.selectedOptions[0]?.dataset.startTime || '';
+                });
+            });
+        </script>
+    {% endif %}
 {% endblock %}

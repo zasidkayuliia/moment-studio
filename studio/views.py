@@ -17,14 +17,20 @@ from django.core.exceptions import (
 from django.db import IntegrityError, transaction
 from django.db.models import Sum
 from django.forms import modelform_factory
-from django.http import FileResponse, Http404, HttpRequest, HttpResponse
+from django.http import (
+    FileResponse,
+    Http404,
+    HttpRequest,
+    HttpResponse,
+    JsonResponse,
+)
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
-from django.views.decorators.http import require_POST
-
+from django.views.decorators.http import require_GET, require_POST
 from .forms import RegistrationForm, ReportPeriodForm
 from .models import (
     Booking,
+    BookingStatus,
     Hall,
     LoyaltyDiscount,
     PaymentMethod,
@@ -46,6 +52,7 @@ from .services import (
     GalleryManager,
     PaymentManager,
     booking_access,
+    get_available_slots,
     require,
 )
 
@@ -178,15 +185,29 @@ def home(request: HttpRequest) -> HttpResponse:
             status=SessionStatus.COMPLETED,
         )
 
-    available_slots = ScheduleSlot.objects.filter(
-        is_free=True,
-        start_time__gt=timezone.now(),
-    ).select_related('hall')
+    if role in (*STAFF, Role.CLIENT):
+        for booking in bookings:
+            if (
+                booking.status in (
+                    BookingStatus.CREATED,
+                    BookingStatus.CONFIRMED,
+                )
+                and booking.slot.start_time > timezone.now()
+            ):
+                duration = int(
+                    (booking.slot.end_time - booking.slot.start_time)
+                    .total_seconds() / 60
+                )
+
+                # Перенесення зберігає тривалість бронювання та зал.
+                booking.available_slots = get_available_slots(
+                    duration,
+                    booking.slot.hall_id,
+                )
 
     context = {
         'bookings': bookings,
         'sessions': sessions,
-        'slots': available_slots,
         'services': Service.objects.filter(active=True),
         'clients': User.objects.filter(role=Role.CLIENT),
         'photographers': User.objects.filter(role=Role.PHOTOGRAPHER),
@@ -196,6 +217,31 @@ def home(request: HttpRequest) -> HttpResponse:
     }
 
     return render(request, 'studio/home.html', context)
+
+
+@login_required
+@require_GET
+def available_slots(request: HttpRequest) -> JsonResponse:
+    """Повертає доступні слоти відповідно до тривалості послуги."""
+    require(request.user, Role.CLIENT, *STAFF)
+
+    try:
+        service_id = int(request.GET.get('service', ''))
+    except ValueError:
+        return JsonResponse(
+            {'error': 'Оберіть послугу.'},
+            status=400,
+        )
+
+    service = get_object_or_404(
+        Service,
+        pk=service_id,
+        active=True,
+    )
+
+    return JsonResponse({
+        'slots': get_available_slots(service.duration_minutes),
+    })
 
 
 @login_required
@@ -227,6 +273,7 @@ def action(request: HttpRequest, kind: str) -> HttpResponse:
                     for service_id in data.getlist('services')
                 ],
                 data.get('code', '').strip(),
+                start_time=data.get('start_time'),
             )
 
         elif kind == 'cancel':
@@ -240,6 +287,7 @@ def action(request: HttpRequest, kind: str) -> HttpResponse:
                 user,
                 int(data['booking']),
                 int(data['slot']),
+                start_time=data.get('start_time'),
             )
 
         elif kind == 'pay':
@@ -441,9 +489,20 @@ def manage(
 
     model, fields = MANAGE_MODELS[kind]
 
+    objects = model.objects.all()
+
+    if kind == 'slot':
+        objects = objects.filter(is_availability=True)
+
     instance = (
-        get_object_or_404(model, pk=pk)
+        get_object_or_404(objects, pk=pk)
         if pk is not None
+        else None
+    )
+
+    original_hall_id = (
+        instance.hall_id
+        if kind == 'slot' and instance
         else None
     )
 
@@ -462,8 +521,19 @@ def manage(
                     start_time = form.cleaned_data['start_time']
                     end_time = form.cleaned_data['end_time']
 
-                    # Блокування залу синхронізує зміни його розкладу.
-                    Hall.objects.select_for_update().get(pk=hall.pk)
+                    # Блокування залів синхронізує зміни розкладу
+                    # та запобігає одночасному резервуванню часу.
+                    hall_ids = {hall.pk}
+
+                    if instance is not None:
+                        hall_ids.add(original_hall_id)
+
+                    list(
+                        Hall.objects
+                        .select_for_update()
+                        .filter(pk__in=hall_ids)
+                        .order_by('pk')
+                    )
 
                     if instance is not None:
                         locked_slot = (
@@ -472,21 +542,35 @@ def manage(
                             .get(pk=instance.pk)
                         )
 
-                        if not locked_slot.is_free:
+                        # Інтервал із чинними бронюваннями
+                        # не можна редагувати.
+                        has_reservations = ScheduleSlot.objects.filter(
+                            hall_id=locked_slot.hall_id,
+                            is_availability=False,
+                            is_free=False,
+                            start_time__lt=locked_slot.end_time,
+                            end_time__gt=locked_slot.start_time,
+                        ).exists()
+
+                        if not locked_slot.is_free or has_reservations:
                             form.add_error(
                                 None,
                                 'Зайнятий слот не можна змінювати.',
                             )
 
-                        # Збереження актуального стану заблокованого слота.
+                        # Збереження актуального стану
+                        # заблокованого інтервалу.
                         locked_slot.hall = hall
                         locked_slot.start_time = start_time
                         locked_slot.end_time = end_time
 
                         form.instance = locked_slot
 
+                    # Перевіряються лише інтервали доступності,
+                    # а не сформовані на їхній основі бронювання.
                     overlapping_slots = ScheduleSlot.objects.filter(
                         hall=hall,
+                        is_availability=True,
                         start_time__lt=end_time,
                         end_time__gt=start_time,
                     ).exclude(pk=pk)
@@ -515,7 +599,7 @@ def manage(
 
     context = {
         'form': form,
-        'objects': model.objects.all(),
+        'objects': objects,
         'kind': kind,
     }
 

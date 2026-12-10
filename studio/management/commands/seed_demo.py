@@ -3,12 +3,10 @@
 
 from datetime import timedelta
 from decimal import Decimal
-
 from django.contrib.auth.models import Group
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.utils import timezone
-
 from studio.models import (
     Hall,
     LoyaltyDiscount,
@@ -100,18 +98,12 @@ DEMO_SERVICES = (
         'Коротка фотозйомка для отримання невеликої '
         'серії професійних фотографій.',
     ),
-    (
-        'Додаткова ретуш',
-        30,
-        Decimal('500.00'),
-        'Додаткове опрацювання фотографій, корекція '
-        'кольору, освітлення та усунення візуальних недоліків.',
-    ),
 )
 
+# Параметри демонстраційного розкладу.
 SCHEDULE_DAYS = 7
-SLOT_START_HOURS = (10, 12, 14, 16)
-SLOT_DURATION = timedelta(hours=2)
+WORK_START_HOUR = 10
+WORK_END_HOUR = 18
 
 
 class Command(BaseCommand):
@@ -151,7 +143,15 @@ class Command(BaseCommand):
             user.groups.add(group)
 
     def _create_halls_and_schedule(self) -> None:
-        """Створює знімальні зали та розклад на сім наступних днів."""
+        """
+        Створює знімальні зали та інтервали їхньої доступності.
+
+        Для кожного залу формується один загальний інтервал
+        доступності на день протягом семи наступних днів.
+
+        Конкретні часові слоти формуються відповідно
+        до тривалості вибраної послуги.
+        """
         current_time = timezone.localtime()
 
         for name, area, price in DEMO_HALLS:
@@ -163,34 +163,46 @@ class Command(BaseCommand):
                 },
             )
 
+            # Блокування запису залу для синхронізації
+            # паралельних операцій із його розкладом.
             Hall.objects.select_for_update().get(pk=hall.pk)
 
             for day in range(1, SCHEDULE_DAYS + 1):
-                slot_date = current_time + timedelta(days=day)
+                schedule_date = current_time + timedelta(days=day)
 
-                for hour in SLOT_START_HOURS:
-                    start_time = slot_date.replace(
-                        hour=hour,
-                        minute=0,
-                        second=0,
-                        microsecond=0,
-                    )
+                start_time = schedule_date.replace(
+                    hour=WORK_START_HOUR,
+                    minute=0,
+                    second=0,
+                    microsecond=0,
+                )
 
-                    end_time = start_time + SLOT_DURATION
+                end_time = schedule_date.replace(
+                    hour=WORK_END_HOUR,
+                    minute=0,
+                    second=0,
+                    microsecond=0,
+                )
 
-                    # Новий слот не повинен перетинатися з наявними.
-                    overlapping_slots = ScheduleSlot.objects.filter(
+                # Перевіряються лише загальні інтервали доступності,
+                # оскільки зарезервовані слоти можуть бути їх частинами.
+                overlapping_intervals = ScheduleSlot.objects.filter(
+                    hall=hall,
+                    is_availability=True,
+                    start_time__lt=end_time,
+                    end_time__gt=start_time,
+                )
+
+                # Повторний запуск не створює інтервали,
+                # які перетинаються з наявними.
+                if not overlapping_intervals.exists():
+                    ScheduleSlot.objects.create(
                         hall=hall,
-                        start_time__lt=end_time,
-                        end_time__gt=start_time,
+                        start_time=start_time,
+                        end_time=end_time,
+                        is_free=True,
+                        is_availability=True,
                     )
-
-                    if not overlapping_slots.exists():
-                        ScheduleSlot.objects.create(
-                            hall=hall,
-                            start_time=start_time,
-                            end_time=end_time,
-                        )
 
     def _create_services(self) -> None:
         """Створює демонстраційні послуги та оновлює їхні описи."""

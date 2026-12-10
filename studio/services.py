@@ -8,9 +8,9 @@
 """
 
 from abc import ABC, abstractmethod
+from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from uuid import uuid4
-
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.utils import timezone
@@ -21,6 +21,7 @@ from .models import (
     BookingItem,
     BookingStatus,
     Gallery,
+    Hall,
     LoyaltyDiscount,
     Payment,
     PaymentMethod,
@@ -38,10 +39,16 @@ from .models import (
 )
 
 
+# Константи та обмеження системи
+
+
 STAFF = (Role.ADMIN, Role.MANAGER)
 
 MAX_IMAGE_SIZE = 20 * 1024 * 1024
 ALLOWED_IMAGE_FORMATS = ('JPEG', 'PNG', 'WEBP')
+
+
+# Допоміжні функції
 
 
 def require(user: User, *roles: Role) -> None:
@@ -72,6 +79,152 @@ def money(value: Decimal) -> Decimal:
     )
 
 
+# Формування та резервування часових слотів
+
+
+def get_available_slots(
+    duration_minutes: int,
+    hall_id: int | None = None,
+) -> list[dict[str, int | str]]:
+    """
+    Формує доступні часові слоти відповідно до тривалості послуги.
+
+    Враховує загальні інтервали доступності знімальних залів,
+    наявні бронювання та поточний час.
+
+    Якщо ідентифікатор залу не задано, пошук здійснюється
+    серед усіх знімальних залів.
+    """
+    if duration_minutes <= 0:
+        return []
+
+    duration = timedelta(minutes=duration_minutes)
+    now = timezone.now()
+
+    intervals = ScheduleSlot.objects.filter(
+        is_availability=True,
+        is_free=True,
+        end_time__gt=now,
+    ).select_related('hall')
+
+    if hall_id is not None:
+        intervals = intervals.filter(hall_id=hall_id)
+
+    result = []
+
+    for interval in intervals:
+        # Отримання зайнятих слотів, які перетинаються
+        # з поточним інтервалом доступності залу.
+        occupied = ScheduleSlot.objects.filter(
+            hall_id=interval.hall_id,
+            is_availability=False,
+            is_free=False,
+            start_time__lt=interval.end_time,
+            end_time__gt=interval.start_time,
+        ).order_by('start_time')
+
+        free_intervals = []
+        current = interval.start_time
+
+        # Виділення вільних проміжків між наявними бронюваннями.
+        for slot in occupied:
+            if slot.start_time > current:
+                free_intervals.append(
+                    (current, slot.start_time),
+                )
+
+            current = max(current, slot.end_time)
+
+        # Урахування вільного часу після останнього бронювання.
+        if current < interval.end_time:
+            free_intervals.append(
+                (current, interval.end_time),
+            )
+
+        # Поділ вільних проміжків на слоти, тривалість яких
+        # відповідає тривалості вибраної послуги.
+        for start, end in free_intervals:
+            while start + duration <= end:
+                finish = start + duration
+
+                if start > now:
+                    result.append({
+                        'id': interval.pk,
+                        'hall': interval.hall.name,
+                        'start_time': start.isoformat(),
+                        'end_time': finish.isoformat(),
+                        'label': (
+                            f'{interval.hall.name} · '
+                            f'{timezone.localtime(start):%d.%m %H:%M}'
+                            f'–{timezone.localtime(finish):%H:%M}'
+                        ),
+                    })
+
+                start = finish
+
+    return result
+
+
+def reserve_slot(
+    interval_id: int,
+    start_time: str | None,
+    duration_minutes: int,
+) -> ScheduleSlot:
+    """
+    Резервує часовий слот у межах інтервалу доступності залу.
+
+    Повторно перевіряє доступність вибраного часу та створює
+    окремий запис зарезервованого слота.
+
+    Функція має викликатися в межах атомарної транзакції.
+    """
+    interval = ScheduleSlot.objects.get(
+        pk=interval_id,
+        is_availability=True,
+    )
+
+    # Блокування залу запобігає одночасному резервуванню
+    # одного часового проміжку різними користувачами.
+    Hall.objects.select_for_update().get(
+        pk=interval.hall_id,
+    )
+
+    interval.refresh_from_db()
+
+    try:
+        start = datetime.fromisoformat(start_time)
+    except (ValueError, TypeError):
+        raise ValidationError('Некоректний час.')
+
+    if timezone.is_naive(start):
+        raise ValidationError('Некоректний часовий пояс.')
+
+    available = get_available_slots(
+        duration_minutes,
+        interval.hall_id,
+    )
+
+    # Повторна перевірка потрібна, оскільки вибраний час
+    # міг стати недоступним після відображення у вебінтерфейсі.
+    if not any(
+        item['id'] == interval.pk
+        and datetime.fromisoformat(item['start_time']) == start
+        for item in available
+    ):
+        raise ValidationError('Обраний час недоступний.')
+
+    return ScheduleSlot.objects.create(
+        hall=interval.hall,
+        start_time=start,
+        end_time=start + timedelta(minutes=duration_minutes),
+        is_free=False,
+        is_availability=False,
+    )
+
+
+# Управління бронюваннями
+
+
 class BookingController:
     """Управління створенням, скасуванням і перенесенням бронювань."""
 
@@ -83,15 +236,15 @@ class BookingController:
         slot_id: int,
         service_ids: list[int],
         code: str = '',
+        start_time: str | None = None,
     ) -> Booking:
         """
-        Створює бронювання та резервує часовий слот.
+        Створює бронювання для клієнта на вибраний час.
 
-        Перевіряє права доступу, доступність слота, тривалість
-        послуг і можливість застосування знижки.
+        Перевіряє права доступу, доступність послуги та часу,
+        резервує слот і розраховує вартість з урахуванням знижки.
 
-        Повертає створене бронювання або породжує виняток
-        у разі порушення встановлених обмежень.
+        У поточній версії одне бронювання містить одну послугу.
         """
         require(actor, Role.CLIENT, *STAFF)
 
@@ -103,37 +256,37 @@ class BookingController:
             role=Role.CLIENT,
         )
 
-        # Блокування запису запобігає одночасному резервуванню
-        # одного слота декількома користувачами в PostgreSQL.
-        slot = ScheduleSlot.objects.select_for_update().get(
-            pk=slot_id,
-        )
-
-        if not slot.is_free or slot.start_time <= timezone.now():
-            raise ValidationError('Час недоступний.')
-
         if len(service_ids) != 1:
             raise ValidationError('Оберіть одну послугу.')
 
-        ids = list(set(service_ids))
-        services = list(Service.objects.filter(pk__in=ids, active=True))
+        services = list(
+            Service.objects.filter(
+                pk__in=service_ids,
+                active=True,
+            ),
+        )
 
         if len(services) != 1:
             raise ValidationError('Оберіть доступну послугу.')
 
-        if sum(s.duration_minutes for s in services)*60 > (slot.end_time-slot.start_time).total_seconds():
-            raise ValidationError('Послуга не вміщується у слот.')
+        # Тривалість зарезервованого слота визначається
+        # тривалістю вибраної послуги.
+        slot = reserve_slot(
+            slot_id,
+            start_time,
+            services[0].duration_minutes,
+        )
 
-        total_cost = sum(
+        total = sum(
             (service.base_price for service in services),
-            Decimal('0'),
+            Decimal(0),
         )
 
         promo = None
-        discount_percent = Decimal('0')
+        percent = Decimal(0)
 
-        # Промокод має пріоритет над знижкою лояльності.
-        # Одночасне застосування двох знижок не допускається.
+        # Промокод має пріоритет над знижкою за програмою
+        # лояльності. Одночасне застосування не передбачено.
         if code:
             promo = PromoCode.objects.filter(
                 code__iexact=code,
@@ -146,32 +299,25 @@ class BookingController:
                     'або введіть інший.'
                 )
 
-            discount_percent = promo.percent
+            percent = promo.percent
 
         else:
-            loyalty_discount = LoyaltyDiscount.objects.filter(
+            loyalty = LoyaltyDiscount.objects.filter(
                 min_status=client.loyalty_status,
             ).first()
 
-            if loyalty_discount:
-                discount_percent = loyalty_discount.percent
-
-        final_cost = money(
-            total_cost * (
-                Decimal('1') - discount_percent / Decimal('100')
-            )
-        )
+            if loyalty:
+                percent = loyalty.percent
 
         booking = Booking.objects.create(
             client=client,
             slot=slot,
-            total_cost=final_cost,
-            discount_percent=discount_percent,
+            total_cost=money(total * (1 - percent / 100)),
+            discount_percent=percent,
             promo=promo,
         )
 
-        # Пакетне створення позицій зменшує кількість
-        # окремих операцій запису до бази даних.
+        # Фіксація вартості послуги на момент бронювання.
         BookingItem.objects.bulk_create([
             BookingItem(
                 booking=booking,
@@ -180,9 +326,6 @@ class BookingController:
             )
             for service in services
         ])
-
-        slot.is_free = False
-        slot.save(update_fields=['is_free'])
 
         return booking
 
@@ -227,12 +370,14 @@ class BookingController:
         actor: User,
         booking_id: int,
         slot_id: int,
+        start_time: str | None = None,
     ) -> Booking:
         """
-        Переносить бронювання на інший доступний слот того самого залу.
+        Переносить бронювання на інший доступний час.
 
-        Зберігає вибрані послуги та вартість бронювання,
-        звільняє попередній слот і оновлює дату фотосесії.
+        Зберігає початкову тривалість бронювання, знімальний зал
+        та вартість послуги. Після резервування нового слота
+        звільняє попередній і оновлює дату фотосесії.
         """
         booking = Booking.objects.select_for_update().get(
             pk=booking_id,
@@ -240,73 +385,59 @@ class BookingController:
 
         booking_access(actor, booking)
 
-        if booking.status not in (
-            BookingStatus.CREATED,
-            BookingStatus.CONFIRMED,
-        ):
-            raise ValidationError(
-                'Бронювання не можна перенести.'
-            )
-
-        # Однаковий порядок блокування слотів зменшує ризик
-        # взаємного блокування конкурентних транзакцій.
-        slots = {
-            slot.pk: slot
-            for slot in ScheduleSlot.objects.select_for_update()
-            .filter(pk__in=[booking.slot_id, slot_id])
-            .order_by('pk')
-        }
-
-        old_slot = slots[booking.slot_id]
-
-        if old_slot.start_time <= timezone.now():
-            raise ValidationError(
-                'Бронювання не можна перенести.'
-            )
-
-        if booking.slot_id == slot_id:
-            return booking
-
-        new_slot = slots.get(slot_id)
-
         if (
-            not new_slot
-            or not new_slot.is_free
-            or new_slot.start_time <= timezone.now()
-            or new_slot.hall_id != old_slot.hall_id
+            booking.status not in (
+                BookingStatus.CREATED,
+                BookingStatus.CONFIRMED,
+            )
+            or booking.slot.start_time <= timezone.now()
         ):
             raise ValidationError(
-                'Оберіть вільний час у тому самому залі.'
+                'Бронювання не можна перенести.'
             )
 
-        total_duration = sum(
-            item.service.duration_minutes * item.quantity
-            for item in booking.items.select_related('service')
-        ) * 60
+        interval = ScheduleSlot.objects.get(
+            pk=slot_id,
+            is_availability=True,
+        )
 
-        slot_duration = (
-            new_slot.end_time - new_slot.start_time
-        ).total_seconds()
+        if interval.hall_id != booking.slot.hall_id:
+            raise ValidationError(
+                'Оберіть час у тому самому залі.'
+            )
 
-        if total_duration > slot_duration:
-            raise ValidationError('Недостатня тривалість.')
+        # Використовується початкова тривалість бронювання,
+        # навіть якщо тривалість послуги у прайсі змінилася.
+        duration = int(
+            (booking.slot.end_time - booking.slot.start_time)
+            .total_seconds() / 60
+        )
+
+        new_slot = reserve_slot(
+            slot_id,
+            start_time,
+            duration,
+        )
+
+        old_slot_id = booking.slot_id
 
         booking.slot = new_slot
         booking.save(update_fields=['slot'])
 
+        # Попередній слот звільняється лише після успішного
+        # резервування нового часового проміжку.
         ScheduleSlot.objects.filter(
-            pk=old_slot.pk,
+            pk=old_slot_id,
         ).update(is_free=True)
-
-        ScheduleSlot.objects.filter(
-            pk=new_slot.pk,
-        ).update(is_free=False)
 
         Photosession.objects.filter(
             booking=booking,
         ).update(session_date=new_slot.start_time)
 
         return booking
+
+
+# Інтерфейс платіжного шлюзу та його демонстраційна реалізація
 
 
 class IPaymentGateway(ABC):
@@ -341,6 +472,9 @@ class DemoPaymentGateway(IPaymentGateway):
             if self.approved
             else PaymentStatus.DECLINED
         )
+
+
+# Управління платежами
 
 
 class PaymentManager:
@@ -446,6 +580,9 @@ class PaymentManager:
         booking.save(update_fields=['status'])
 
         return payment
+
+
+# Управління фотосесіями та галереями
 
 
 class GalleryManager:
